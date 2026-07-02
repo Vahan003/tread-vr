@@ -30,8 +30,19 @@
  * 0.03s is tuned for regular mice — keeps responsiveness high while
  * still killing sub-frame jitter. Original 0.10s was too sluggish
  * for hand-driven input (averaged peaks down too much).
+ *
+ * ASYMMETRIC SMOOTHING: We use separate time constants for attack
+ * (accelerating toward target) and release (decelerating toward 0).
+ * Attack is very fast (near-instant) so full-speed is reached immediately
+ * — this fixes auto-sprint not triggering and mono mode feeling constant-speed.
+ * Release is moderate so stopping feels smooth, not jerky.
+ *
+ * TREAD_SMOOTH_TAU is kept for backwards compatibility — it's used as
+ * the release time constant. Set TREAD_SMOOTH_ATTACK_TAU to the same
+ * value to disable asymmetry (revert to symmetric smoothing).
  */
-#define TREAD_SMOOTH_TAU       0.03f
+#define TREAD_SMOOTH_TAU           0.03f   /* Release: deceleration smoothing */
+#define TREAD_SMOOTH_ATTACK_TAU    0.005f  /* Attack: near-instant acceleration */
 
 /* Optional response curve exponent. 1.0 = linear, 1.5 = softer near center.
  * Most VR games apply their own curve, so 1.0 is a good default. */

@@ -61,10 +61,21 @@ TreadOutput kinematics_update(float vL_raw, float vR_raw,
     vL = deadzonef(vL, TREAD_DEADZONE);
     vR = deadzonef(vR, TREAD_DEADZONE);
 
-    /* 4. Exponential smoothing */
-    float k = 1.0f - expf(-dt / TREAD_SMOOTH_TAU);
-    vL_smooth += (vL - vL_smooth) * k;
-    vR_smooth += (vR - vR_smooth) * k;
+    /* 4. Exponential smoothing (ASYMMETRIC: fast attack, slow release)
+     *    When accelerating (|target| > |smoothed|), use a very short tau
+     *    so the output jumps to the target almost instantly — this lets
+     *    full joystick deflection be reached immediately (fixes auto-sprint
+     *    not triggering and mono mode feeling like constant speed).
+     *    When decelerating (|target| < |smoothed|), use the normal tau
+     *    so stopping feels smooth rather than jerky. */
+    {
+        float tauL = (fabsf(vL) > fabsf(vL_smooth)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
+        float tauR = (fabsf(vR) > fabsf(vR_smooth)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
+        float kL = 1.0f - expf(-dt / tauL);
+        float kR = 1.0f - expf(-dt / tauR);
+        vL_smooth += (vL - vL_smooth) * kL;
+        vR_smooth += (vR - vR_smooth) * kR;
+    }
 
     /* 5. Response curve */
     float vL_c = curvef(vL_smooth, TREAD_CURVE_EXP);

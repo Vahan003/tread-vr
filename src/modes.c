@@ -50,16 +50,20 @@ static float deadzonef(float x, float dz) {
     return s * (fabsf(x) - dz) / (1.0f - dz);
 }
 
-/* Apply gain+sensitivity, clamp, deadzone, exponential smoothing to a raw delta.
- * Uses the same constants as kinematics.c so behavior is consistent.
- * `sens` is the combined per-axis sensitivity (TREAD_SENS_LEFT * MASTER, etc.).
- * Sensitivity is applied WITH gain, BEFORE clamp — so sens > 1.0 makes
- * smaller deltas reach full speed, instead of being a no-op. */
+/* Apply gain+sensitivity, clamp, deadzone, asymmetric exponential smoothing
+ * to a raw delta. Uses the same constants as kinematics.c so behavior is
+ * consistent. `sens` is the combined per-axis sensitivity.
+ * Sensitivity is applied WITH gain, BEFORE clamp.
+ *
+ * ASYMMETRIC SMOOTHING: fast attack (near-instant acceleration) +
+ * slow release (smooth deceleration). See config.h for details. */
 static float process_axis(float raw, float* smooth_state, float sens, float dt) {
     float v = raw * TREAD_GAIN * sens;
     v = clampf(v, -1.0f, 1.0f);
     v = deadzonef(v, TREAD_DEADZONE);
-    float k = 1.0f - expf(-dt / TREAD_SMOOTH_TAU);
+    /* Asymmetric: fast tau when accelerating, normal tau when decelerating */
+    float tau = (fabsf(v) > fabsf(*smooth_state)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
+    float k = 1.0f - expf(-dt / tau);
     *smooth_state += (v - *smooth_state) * k;
     return *smooth_state;
 }

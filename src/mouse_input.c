@@ -439,24 +439,67 @@ static const char* icpt_stristr(const char* haystack, const char* needle) {
     return NULL;
 }
 
+/* Device-number mapping table — maps Interception device numbers to g_mice[]
+ * indices. Interception assigns unique numbers 1-20 to each physical mouse.
+ * We learn the mapping on first event: the first device that matches a
+ * selected device's VID/PID claims that g_mice[] index. Once claimed,
+ * no other device number can claim the same index. This fixes the bug where
+ * two physical mice with the same VID/PID both get captured — only the one
+ * that sends events first (and matches a selected device) gets captured. */
+#define MAX_ICPT_DEVICES 20
+static int g_icpt_dev_map[MAX_ICPT_DEVICES + 1];  /* [0] unused, [1..20] = device numbers */
+static int g_icpt_dev_map_init = 0;
+
 /* Match an Interception hardware ID against SELECTED tread mice only.
- * Only checks g_device_a_index and g_device_b_index — NOT all enumerated mice.
- * This ensures the gaming mouse (which is also in g_mice[] but NOT selected
- * as A or B) passes through normally.
- * Returns the g_mice[] index, or -1 if no match. */
-static int icpt_match_device(const char* hwid) {
+ * Uses device-number mapping to handle duplicate VID/PID correctly:
+ * each g_mice[] index can only be claimed by ONE Interception device number.
+ * Returns the g_mice[] index, or -1 if no match (forward to system). */
+static int icpt_match_device(int device_num, const char* hwid) {
+    /* Initialize mapping table on first call */
+    if (!g_icpt_dev_map_init) {
+        for (int i = 0; i <= MAX_ICPT_DEVICES; i++) g_icpt_dev_map[i] = -1;
+        g_icpt_dev_map_init = 1;
+    }
+
+    /* If this device number is already mapped, use the stored index */
+    if (device_num >= 1 && device_num <= MAX_ICPT_DEVICES) {
+        if (g_icpt_dev_map[device_num] >= 0) {
+            return g_icpt_dev_map[device_num];
+        }
+    }
+
+    /* Not yet mapped — try to match by VID/PID against SELECTED devices */
     if (!hwid || !hwid[0]) return -1;
 
-    /* Only match the two SELECTED devices, not all enumerated mice */
     int selected[2] = { g_device_a_index, g_device_b_index };
     for (int s = 0; s < 2; s++) {
         int i = selected[s];
         if (i < 0 || i >= g_mouseCount) continue;
+
         char vidPid[32];
         snprintf(vidPid, sizeof(vidPid), "VID_%04X&PID_%04X",
                  g_mice[i].vid, g_mice[i].pid);
         if (icpt_stristr(hwid, vidPid)) {
-            return i;
+            /* Check if this g_mice[] index is already claimed by a
+             * different Interception device number. If so, this is a
+             * DIFFERENT physical device with the same VID/PID — the
+             * gaming mouse. Don't capture it; let it pass through. */
+            int already_claimed = 0;
+            for (int d = 1; d <= MAX_ICPT_DEVICES; d++) {
+                if (g_icpt_dev_map[d] == i) {
+                    already_claimed = 1;
+                    break;
+                }
+            }
+            if (!already_claimed) {
+                /* Claim this device number for this g_mice[] index */
+                if (device_num >= 1 && device_num <= MAX_ICPT_DEVICES) {
+                    g_icpt_dev_map[device_num] = i;
+                }
+                return i;
+            }
+            /* Already claimed — this is a different physical device.
+             * Continue checking other selected devices (might match B). */
         }
     }
     return -1;
@@ -565,8 +608,8 @@ static DWORD WINAPI icpt_pump_thread(LPVOID param) {
         char hwid[500] = {0};
         WideCharToMultiByte(CP_UTF8, 0, hwidWide, -1, hwid, sizeof(hwid) - 1, NULL, NULL);
 
-        /* Match against our selected tread mice */
-        int mouse_idx = icpt_match_device(hwid);
+        /* Match against our selected tread mice (using device-number mapping) */
+        int mouse_idx = icpt_match_device(device, hwid);
 
         if (mouse_idx >= 0) {
             /* This is a tread mouse — capture the deltas, DON'T forward.
@@ -634,6 +677,10 @@ void mice_stop_interception(void) {
         CloseHandle(g_icpt_thread);
         g_icpt_thread = NULL;
     }
+
+    /* Reset device-number mapping table so re-learning starts fresh
+     * when Interception is restarted (I key toggle) */
+    g_icpt_dev_map_init = 0;
 
     /* Don't unload the DLL — it might be needed again if the user
      * restarts. The OS cleans it up on process exit. */
