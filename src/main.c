@@ -218,6 +218,7 @@ static int g_stats_device = 0;       /* demo mode: which device's stats to show 
 static TreadMode g_mode = MODE_REELS;
 static MonoAxis g_mono_axis = MONO_AXIS_BOTH;
 static int g_use_interception = 0;   /* auto-set if DLL found + admin */
+static VirtualDeviceType g_vdev_type = VDEV_XBOX360;
 
 /* Runtime sensitivity values (defaults from config.h, overrideable via CLI
  * or S key sub-prompt). Changes take effect immediately on next frame. */
@@ -268,6 +269,7 @@ static void print_help(void) {
         "                      tread mice at kernel level. Requires admin (UAC prompt).\n"
         "                      Games using RawInput will NOT see tread mice.\n"
         "  --rawinput         Force RawInput mode (default). Override --interception.\n"
+        "  --virtual_device <name>  Virtual device: xbox360|xbox_series|ds4|steam|generic\n"
         "  --x                With --mono only: forward/backward only (Y axis)\n"
         "  --y                With --mono only: strafe left/right only (X axis)\n"
         "\n"
@@ -789,6 +791,13 @@ int main(int argc, char** argv) {
             g_use_interception = 1;
         } else if (!_stricmp(argv[i], "--rawinput")) {
             g_use_interception = 0;  /* force RawInput mode */
+        } else if (!_stricmp(argv[i], "--virtual_device") && i + 1 < argc) {
+            int vdev = vdev_parse(argv[++i]);
+            if (vdev < 0) {
+                fprintf(stderr, "Unknown virtual device: %s\n", argv[i]);
+                return 1;
+            }
+            g_vdev_type = (VirtualDeviceType)vdev;
         } else if (!_stricmp(argv[i], "--reels")) {
             g_mode = MODE_REELS; mode_count++;
         } else if (!_stricmp(argv[i], "--mono")) {
@@ -905,6 +914,34 @@ int main(int argc, char** argv) {
            g_demo_mode ? " (DEMO)" : "",
            (g_mode == MODE_MONO && g_mono_axis != MONO_AXIS_BOTH) ? " " : "",
            (g_mode == MODE_MONO && g_mono_axis != MONO_AXIS_BOTH) ? mono_axis_name(g_mono_axis) : "");
+
+    /* 0. Virtual device picker (if no --virtual_device flag given) */
+    {
+        int saw_vdev = 0;
+        for (int i = 1; i < argc; i++) {
+            if (!_stricmp(argv[i], "--virtual_device")) saw_vdev = 1;
+        }
+        if (!saw_vdev && !list_only) {
+            printf("Select virtual device:\n");
+            printf("  [0] Xbox 360 (default, widest support)\n");
+            printf("  [1] Xbox Series S/X\n");
+            printf("  [2] DualShock 4\n");
+            printf("  [3] Steam Controller (stub)\n");
+            printf("  [4] Generic DirectInput (stub)\n");
+            printf("Pick [0-4] (Enter=xbox360): ");
+            fflush(stdout);
+            char vbuf[16];
+            if (fgets(vbuf, sizeof(vbuf), stdin)) {
+                size_t vlen = strlen(vbuf);
+                while (vlen > 0 && (vbuf[vlen-1]=='\n'||vbuf[vlen-1]=='\r')) vbuf[--vlen]=0;
+                if (vlen > 0) {
+                    int vi = parse_index(vbuf);
+                    if (vi >= 0 && vi <= 4) g_vdev_type = (VirtualDeviceType)vi;
+                }
+            }
+            printf("  Selected: %s\n\n", vdev_name(g_vdev_type));
+        }
+    }
 
     /* 1. Enumerate mice */
     printf("[1/4] Enumerating mouse devices...\n");
@@ -1105,8 +1142,8 @@ int main(int argc, char** argv) {
     }
 
     /* 4. Initialize ViGEm */
-    printf("\n[3/4] Creating virtual Xbox controller...\n");
-    if (vigem_init() != 0) {
+    printf("\n[3/4] Creating virtual controller (%s)...\n", vdev_name(g_vdev_type));
+    if (vigem_init(g_vdev_type) != 0) {
         fprintf(stderr, "Failed to initialize ViGEm. Aborting.\n");
         mice_stop_all();
         return 1;

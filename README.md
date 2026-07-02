@@ -1,18 +1,31 @@
 # TreadVR
 
-Dual-mouse to virtual Xbox 360 controller for SteamVR. Drives a hoverboard-style differential tread interface into any SteamVR game that supports Xbox controller locomotion.
+Dual-mouse to virtual gamepad for SteamVR. Supports Xbox 360, Xbox Series S/X, and DualShock 4 virtual controllers. Drives a hoverboard-style differential tread interface into any SteamVR game that supports gamepad locomotion.
 
 ```
-[Tread Mouse A]──┐                              ┌─ ViGEm virtual Xbox ─→ SteamVR locomotion
-                 ├─ Interception/RawInput ─ Merge ─┤
+[Tread Mouse A]──┐                              ┌─ ViGEm virtual controller ─→ SteamVR locomotion
+                 ├─ Interception/RawInput ─ Merge ─┤    (Xbox 360 / Xbox Series / DS4)
 [Tread Mouse B]──┘                              └─ Game does NOT see tread mice (Interception mode)
 ```
 
 ## How it works
 
-TreadVR reads two USB mice independently (one per tread), merges their deltas using lock-free atomics, applies differential-drive kinematics (`linear = (vL + vR) * 0.5`, `angular = (vR - vL) * 0.5`), and emits the result to a ViGEm virtual Xbox 360 controller. SteamVR binds this controller to locomotion/turn actions.
+TreadVR reads two USB mice independently (one per tread), merges their deltas using lock-free atomics, applies differential-drive kinematics (`linear = (vL + vR) * 0.5`, `angular = (vR - vL) * 0.5`), and emits the result to a ViGEm virtual gamepad. SteamVR binds this controller to locomotion/turn actions.
 
-Two input modes are available:
+### Virtual device types
+
+| Device | Flag | Description |
+|---|---|---|
+| **Xbox 360** (default) | `--virtual_device xbox360` | Widest game support, XInput |
+| **Xbox Series S/X** | `--virtual_device xbox_series` | XInput with Series VID/PID |
+| **DualShock 4** | `--virtual_device ds4` | For games with native DS4 support |
+| Steam Controller | `--virtual_device steam` | Stub — falls back to Xbox 360 |
+| Generic DirectInput | `--virtual_device generic` | Stub — falls back to Xbox 360 |
+
+When no `--virtual_device` flag is given, an interactive picker appears before mouse device selection.
+
+### Input modes
+
 - **RawInput** (default) — reads mice via Windows RawInput API. No admin required. Games CAN see the tread mice via their own RawInput.
 - **Interception** — reads mice via the Interception kernel filter driver. Requires admin. Games CANNOT see the tread mice — events are swallowed before they reach the Windows mouse stack.
 
@@ -25,12 +38,12 @@ TreadVR/
 │   ├── kinematics.h          # Differential drive kinematics (REELS mode)
 │   ├── modes.h               # Locomotion modes (reels/mono/fpm/stepper)
 │   ├── mouse_input.h         # RawInput + Interception reader interface
-│   └── vigem_output.h        # ViGEm virtual Xbox controller interface
+│   └── vigem_output.h        # ViGEm virtual controller interface (Xbox360/DS4/Series)
 ├── src/
 │   ├── main.c                # Entry point, 250Hz loop, console UI, all key handlers
 │   ├── mouse_input.c         # RawInput pump + Interception pump (dynamic DLL load)
 │   ├── kinematics.c          # Dead-zone, smoothing, curve, differential drive
-│   ├── vigem_output.c        # ViGEm client setup + emit functions
+│   ├── vigem_output.c        # ViGEm client + Xbox/DS4/Series device support
 │   └── modes.c               # MONO/FPM/STEPPER mode logic
 ├── tools/
 │   ├── configure_hidhide.c   # Standalone HidHide config tool (optional)
@@ -42,7 +55,8 @@ TreadVR/
 │   └── ARCHITECTURE.md       # Design decisions and alternatives
 ├── install_vigem.bat         # ViGEmBus v1.22.0 installer
 ├── install_hidhide.bat       # HidHide driver installer (optional)
-├── install_interception.bat  # Interception driver installer
+├── install_interception.bat  # Interception driver installer (game isolation)
+├── setup.bat                 # All-in-one installer + builder
 ├── CMakeLists.txt            # CMake build
 ├── build.bat                 # Standalone build with cl.exe (no CMake needed)
 └── README.md                 # This file
@@ -159,6 +173,7 @@ cmake --build . --config Release
 | `--demo` | Both devices active + runtime mute via A/B keys. Verbose ON by default. |
 | `--interception` | Use Interception driver (blocks games from seeing tread mice). Requires admin. |
 | `--rawinput` | Force RawInput mode (override auto-detect). |
+| `--virtual_device <name>` | Virtual device: xbox360, xbox_series, ds4, steam, generic |
 | `--x` | With `--mono` only: forward/backward only (Y axis) |
 | `--y` | With `--mono` only: strafe left/right only (X axis) |
 | `--left <i>` | Pre-select Device A index (skip picker) |
@@ -177,7 +192,15 @@ cmake --build . --config Release
 build\TreadVR.exe --reels --left 0 --right 1
 ```
 
-Lists all mice, lets you pick Device A and B (or use `--left`/`--right` to skip picker), creates virtual Xbox controller, runs at 250 Hz.
+Lists all mice, lets you pick Device A and B (or use `--left`/`--right` to skip picker), creates virtual controller, runs at 250 Hz.
+
+### With virtual device selection
+
+```bat
+build\TreadVR.exe --reels --left 0 --right 1 --virtual_device ds4
+```
+
+Creates a DualShock 4 virtual controller instead of Xbox 360. Use `xbox_series` for Xbox Series S/X.
 
 ### With Interception (game isolation, requires admin)
 
@@ -219,7 +242,8 @@ All tunables are in `include/config.h`. Edit, recompile, re-run.
 | `TREAD_GAIN` | 0.020 | Mouse dx → velocity multiplier (tuned for regular non-gaming mice) |
 | `TREAD_DEADZONE` | 0.05 | Below this → 0 (kills idle noise) |
 | `TREAD_IDLE_THRESHOLD` | 0.03 | Below this → emit 0 to ViGEm (lets VR controllers take over) |
-| `TREAD_SMOOTH_TAU` | 0.03s | Exponential smoothing time constant (lower = more responsive) |
+| `TREAD_SMOOTH_TAU` | 0.03s | Smoothing time constant — release (deceleration) phase |
+| `TREAD_SMOOTH_ATTACK_TAU` | 0.005s | Smoothing time constant — attack (acceleration) phase. Very fast so full-speed is reached instantly (fixes auto-sprint). |
 | `TREAD_CURVE_EXP` | 1.0 | Response curve exponent (1.0 = linear) |
 | `TREAD_SENS_LEFT` | 1.0 | Per-tread sensitivity for left tread (Device A) |
 | `TREAD_SENS_RIGHT` | 1.0 | Per-tread sensitivity for right tread (Device B) |
@@ -265,6 +289,10 @@ Make sure both mice are physically plugged in. Some mice share a USB receiver �
 
 Increase `TREAD_DEADZONE` in `config.h` (try 0.08).
 
+### Can't reach full joystick deflection (auto-sprint doesn't trigger)
+
+The asymmetric smoothing should handle this (attack tau = 0.005s). If still not reaching full speed, decrease `TREAD_SMOOTH_ATTACK_TAU` in `config.h` (try 0.002).
+
 ### Movement feels laggy
 
 Decrease `TREAD_SMOOTH_TAU` (try 0.02). Or increase `LOOP_HZ` to 500.
@@ -272,6 +300,14 @@ Decrease `TREAD_SMOOTH_TAU` (try 0.02). Or increase `LOOP_HZ` to 500.
 ### Movement feels twitchy
 
 Increase `TREAD_SMOOTH_TAU` (try 0.10). Or decrease `TREAD_GAIN`.
+
+### DS4 right stick shows as Z/Rz in joy.cpl
+
+This is normal Windows behavior for DS4 controllers. DS4 maps right stick to Z/Rz axes (rotation), not Rx/Ry like Xbox. Games with native DS4 support read these correctly.
+
+### Gaming mouse also gets blocked by Interception
+
+Interception now uses device-number mapping to distinguish physical devices with the same VID/PID. The first device that sends events and matches a selected tread mouse gets captured. Any other device with the same VID/PID passes through normally. If both mice are identical models, make sure to wiggle the tread mouse first so it gets claimed before the gaming mouse.
 
 ## License
 
