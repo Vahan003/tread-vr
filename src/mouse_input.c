@@ -658,6 +658,68 @@ int mice_start_interception(void) {
         return 1;
     }
 
+    /* ---- Calibration phase ----
+     * Ask user to wiggle each selected device so we learn the Interception
+     * device number mapping. This is necessary when multiple mice have the
+     * same VID/PID — the auto-assign can't distinguish them, so we let the
+     * user explicitly identify which physical mouse is Device A and B. */
+    printf("\n[interception] === Calibration ===\n");
+
+    /* Initialize mapping table */
+    for (int i = 0; i <= MAX_ICPT_DEVICES; i++) g_icpt_dev_map[i] = -1;
+    g_icpt_dev_map_init = 1;
+
+    /* Calibrate Device A */
+    if (g_device_a_index >= 0) {
+        printf("[interception] Wiggle Device A (%s) now...\n",
+               g_mice[g_device_a_index].deviceName);
+        fflush(stdout);
+
+        /* Wait for first mouse event — poll for up to 30 seconds */
+        int cal_dev = -1;
+        for (int t = 0; t < 3000 && g_icpt_running; t++) {
+            /* Check if any device has been claimed for A */
+            for (int d = 1; d <= MAX_ICPT_DEVICES; d++) {
+                if (g_icpt_dev_map[d] == g_device_a_index) {
+                    cal_dev = d;
+                    break;
+                }
+            }
+            if (cal_dev >= 0) break;
+            Sleep(10);
+        }
+        if (cal_dev >= 0) {
+            printf("[interception] Device A calibrated (Interception device #%d)\n", cal_dev);
+        } else {
+            printf("[interception] Device A calibration timeout — using auto-assign\n");
+        }
+    }
+
+    /* Calibrate Device B (if selected and different from A) */
+    if (g_device_b_index >= 0 && g_device_b_index != g_device_a_index) {
+        printf("[interception] Wiggle Device B (%s) now...\n",
+               g_mice[g_device_b_index].deviceName);
+        fflush(stdout);
+
+        int cal_dev = -1;
+        for (int t = 0; t < 3000 && g_icpt_running; t++) {
+            for (int d = 1; d <= MAX_ICPT_DEVICES; d++) {
+                if (g_icpt_dev_map[d] == g_device_b_index) {
+                    cal_dev = d;
+                    break;
+                }
+            }
+            if (cal_dev >= 0) break;
+            Sleep(10);
+        }
+        if (cal_dev >= 0) {
+            printf("[interception] Device B calibrated (Interception device #%d)\n", cal_dev);
+        } else {
+            printf("[interception] Device B calibration timeout — using auto-assign\n");
+        }
+    }
+
+    printf("[interception] Calibration complete.\n\n");
     printf("[interception] Active — tread mice events will be captured at kernel level\n");
     return 0;
 }

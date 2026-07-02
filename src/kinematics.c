@@ -45,13 +45,17 @@ void kinematics_reset(void) {
 
 TreadOutput kinematics_update(float vL_raw, float vR_raw,
                               float sens_left, float sens_right, float sens_master,
+                              float speed_sens,
                               float dt) {
     /* 1. Gain + sensitivity (combined, BEFORE clamp so sensitivity > 1.0
      *    actually makes the signal reach full speed with smaller deltas.
-     *    Old code clamped after gain, which saturated at 1.0 before sens
-     *    was applied — making sens > 1.0 a no-op.) */
-    float vL = vL_raw * TREAD_GAIN * sens_left  * sens_master;
-    float vR = vR_raw * TREAD_GAIN * sens_right * sens_master;
+     *    speed_sens is folded into the gain — it scales how much physical
+     *    movement is needed to reach full deflection. Lower speed_sens =
+     *    need more movement for same in-game speed, but CAN still reach
+     *    full deflection if you move fast enough. The speed-proportional
+     *    attack naturally handles this: smaller targets ramp slower. */
+    float vL = vL_raw * TREAD_GAIN * sens_left  * sens_master * speed_sens;
+    float vR = vR_raw * TREAD_GAIN * sens_right * sens_master * speed_sens;
 
     /* 2. Clamp to [-1, +1] */
     vL = clampf(vL, -1.0f, 1.0f);
@@ -61,7 +65,18 @@ TreadOutput kinematics_update(float vL_raw, float vR_raw,
     vL = deadzonef(vL, TREAD_DEADZONE);
     vR = deadzonef(vR, TREAD_DEADZONE);
 
-    /* 4. Exponential smoothing (ASYMMETRIC: fast attack, slow release)
+    /* 4. Exponential smoothing (ASYMMETRIC + speed-proportional + snap-to-zero)
+     *
+     *    SPEED-PROPORTIONAL ATTACK: The attack tau is divided by the target
+     *    magnitude, so small targets (walking) ramp up slowly while large
+     *    targets (sprinting) ramp up fast. This gives speed control — tiny
+     *    tread movements produce proportionally smaller output, while fast
+     *    movements still reach full speed quickly.
+     *
+     *    SNAP-TO-ZERO ON RELEASE: When decelerating and the smoothed value
+     *    drops below TREAD_RELEASE_SNAP, snap to zero immediately. This
+     *    prevents drift after physical tread overshoot.
+     *
      *    When accelerating (|target| > |smoothed|), use a very short tau
      *    so the output jumps to the target almost instantly — this lets
      *    full joystick deflection be reached immediately (fixes auto-sprint
@@ -69,12 +84,33 @@ TreadOutput kinematics_update(float vL_raw, float vR_raw,
      *    When decelerating (|target| < |smoothed|), use the normal tau
      *    so stopping feels smooth rather than jerky. */
     {
-        float tauL = (fabsf(vL) > fabsf(vL_smooth)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
-        float tauR = (fabsf(vR) > fabsf(vR_smooth)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
+        float target_magL = fabsf(vL);
+        float target_magR = fabsf(vR);
+
+        /* Speed-proportional attack: divide tau by target magnitude.
+         * Small target = longer tau (slow ramp = walking).
+         * Large target = shorter tau (fast ramp = sprinting).
+         * Clamp minimum to 0.1 to avoid division by zero and extreme values. */
+        float clamp_magL = (target_magL > 0.1f) ? target_magL : 0.1f;
+        float clamp_magR = (target_magR > 0.1f) ? target_magR : 0.1f;
+
+        float tauL = (target_magL > fabsf(vL_smooth))
+                   ? (TREAD_SMOOTH_ATTACK_TAU / clamp_magL)
+                   : TREAD_SMOOTH_TAU;
+        float tauR = (target_magR > fabsf(vR_smooth))
+                   ? (TREAD_SMOOTH_ATTACK_TAU / clamp_magR)
+                   : TREAD_SMOOTH_TAU;
+
         float kL = 1.0f - expf(-dt / tauL);
         float kR = 1.0f - expf(-dt / tauR);
         vL_smooth += (vL - vL_smooth) * kL;
         vR_smooth += (vR - vR_smooth) * kR;
+
+        /* Snap-to-zero on release: if decelerating and below threshold, stop */
+        if (target_magL < fabsf(vL_smooth) && fabsf(vL_smooth) < TREAD_RELEASE_SNAP)
+            vL_smooth = 0.0f;
+        if (target_magR < fabsf(vR_smooth) && fabsf(vR_smooth) < TREAD_RELEASE_SNAP)
+            vR_smooth = 0.0f;
     }
 
     /* 5. Response curve */

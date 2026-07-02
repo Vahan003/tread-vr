@@ -52,19 +52,36 @@ static float deadzonef(float x, float dz) {
 
 /* Apply gain+sensitivity, clamp, deadzone, asymmetric exponential smoothing
  * to a raw delta. Uses the same constants as kinematics.c so behavior is
- * consistent. `sens` is the combined per-axis sensitivity.
- * Sensitivity is applied WITH gain, BEFORE clamp.
+ * consistent. `sens` is the combined per-axis sensitivity (sens_left * master).
+ * `speed_sens` is folded into the gain so it scales how much movement is
+ * needed for full deflection — lower = need more movement, but CAN still
+ * reach full deflection. The speed-proportional attack naturally handles
+ * this: smaller targets ramp slower.
  *
- * ASYMMETRIC SMOOTHING: fast attack (near-instant acceleration) +
- * slow release (smooth deceleration). See config.h for details. */
-static float process_axis(float raw, float* smooth_state, float sens, float dt) {
-    float v = raw * TREAD_GAIN * sens;
+ * SPEED-PROPORTIONAL ATTACK: attack tau divided by target magnitude.
+ * Small targets ramp slowly (walking), large targets ramp fast (sprinting).
+ *
+ * SNAP-TO-ZERO ON RELEASE: when decelerating and smoothed value drops
+ * below TREAD_RELEASE_SNAP, snap to zero. Prevents drift after physical
+ * tread overshoot. See config.h for details. */
+static float process_axis(float raw, float* smooth_state, float sens, float speed_sens, float dt) {
+    float v = raw * TREAD_GAIN * sens * speed_sens;
     v = clampf(v, -1.0f, 1.0f);
     v = deadzonef(v, TREAD_DEADZONE);
-    /* Asymmetric: fast tau when accelerating, normal tau when decelerating */
-    float tau = (fabsf(v) > fabsf(*smooth_state)) ? TREAD_SMOOTH_ATTACK_TAU : TREAD_SMOOTH_TAU;
+
+    /* Speed-proportional asymmetric smoothing */
+    float target_mag = fabsf(v);
+    float clamp_mag = (target_mag > 0.1f) ? target_mag : 0.1f;
+    float tau = (target_mag > fabsf(*smooth_state))
+              ? (TREAD_SMOOTH_ATTACK_TAU / clamp_mag)
+              : TREAD_SMOOTH_TAU;
     float k = 1.0f - expf(-dt / tau);
     *smooth_state += (v - *smooth_state) * k;
+
+    /* Snap-to-zero on release */
+    if (target_mag < fabsf(*smooth_state) && fabsf(*smooth_state) < TREAD_RELEASE_SNAP)
+        *smooth_state = 0.0f;
+
     return *smooth_state;
 }
 
@@ -98,6 +115,7 @@ AxisOutput modes_update(TreadMode mode, MonoAxis mono_axis,
                         float dxA, float dyA, float dxB, float dyB,
                         int active_is_a, int demo_mode,
                         float sens_left, float sens_right, float sens_master,
+                        float speed_sens,
                         float dt) {
     AxisOutput out = {0, 0, 0, 0};
 
@@ -118,16 +136,16 @@ AxisOutput modes_update(TreadMode mode, MonoAxis mono_axis,
 
         if (mono_axis == MONO_AXIS_X) {
             /* Forward/backward only (mouse Y axis, negated) */
-            float v = process_axis(-dy, &forward_smooth, sens, dt);
+            float v = process_axis(-dy, &forward_smooth, sens, speed_sens, dt);
             out.ly = clampf(v, -1.0f, 1.0f);
         } else if (mono_axis == MONO_AXIS_Y) {
             /* Strafe left/right only (mouse X axis) */
-            float v = process_axis(dx, &strafe_smooth, sens, dt);
+            float v = process_axis(dx, &strafe_smooth, sens, speed_sens, dt);
             out.lx = clampf(v, -1.0f, 1.0f);
         } else {
             /* Both axes: Y → forward, X → strafe */
-            float fy = process_axis(-dy, &forward_smooth, sens, dt);
-            float fx = process_axis(dx, &strafe_smooth, sens, dt);
+            float fy = process_axis(-dy, &forward_smooth, sens, speed_sens, dt);
+            float fx = process_axis(dx, &strafe_smooth, sens, speed_sens, dt);
             out.ly = clampf(fy, -1.0f, 1.0f);
             out.lx = clampf(fx, -1.0f, 1.0f);
         }
@@ -149,9 +167,9 @@ AxisOutput modes_update(TreadMode mode, MonoAxis mono_axis,
     float vR_raw = -dyB;
 
     float vL = process_axis(vL_raw, &vL_smooth,
-                            sens_left * sens_master, dt);
+                            sens_left * sens_master, speed_sens, dt);
     float vR = process_axis(vR_raw, &vR_smooth,
-                            sens_right * sens_master, dt);
+                            sens_right * sens_master, speed_sens, dt);
 
     /* ---- MODE_FPM: forward + rotation + strafe ---- */
     if (mode == MODE_FPM) {

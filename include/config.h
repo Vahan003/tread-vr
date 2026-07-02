@@ -44,6 +44,27 @@
 #define TREAD_SMOOTH_TAU           0.03f   /* Release: deceleration smoothing */
 #define TREAD_SMOOTH_ATTACK_TAU    0.005f  /* Attack: near-instant acceleration */
 
+/* Speed sensitivity multiplier.
+ * Controls how much physical tread movement translates to in-game speed.
+ * Applied AFTER smoothing (unlike TREAD_SENS_* which is applied BEFORE
+ * smoothing to scale the target). This separation ensures that changing
+ * speed sensitivity does NOT affect the speed-proportional attack timing.
+ *
+ * Default 0.1 = 10x lower than the original 1.0, giving finer speed control.
+ * Increase to 0.3 or 0.5 for faster in-game movement, decrease for more
+ * precise walking. Can be changed at runtime with the 'P' key. */
+#define TREAD_SPEED_SENSITIVITY    0.1f
+
+/* Snap-to-zero threshold for release phase.
+ * When decelerating (|target| < |smoothed|) and the smoothed value
+ * drops below this threshold, snap to zero immediately. This prevents
+ * drift after physical tread overshoot — the tread may move slightly
+ * backward after stopping, and without this the character would
+ * continue moving for ~90ms. With this, the character stops instantly
+ * once speed drops below the threshold.
+ * Set to 0.0 to disable snap-to-zero. */
+#define TREAD_RELEASE_SNAP         0.08f
+
 /* Optional response curve exponent. 1.0 = linear, 1.5 = softer near center.
  * Most VR games apply their own curve, so 1.0 is a good default. */
 #define TREAD_CURVE_EXP        1.0f

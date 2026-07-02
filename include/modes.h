@@ -71,12 +71,14 @@ typedef struct {
  *   sens_left    - per-tread sensitivity for left tread (default TREAD_SENS_LEFT)
  *   sens_right   - per-tread sensitivity for right tread (default TREAD_SENS_RIGHT)
  *   sens_master  - master sensitivity multiplier (default TREAD_SENSITIVITY_MASTER)
+ *   speed_sens   - speed sensitivity, applied AFTER smoothing (default TREAD_SPEED_SENSITIVITY)
  *   dt           - delta time in seconds
  */
 AxisOutput modes_update(TreadMode mode, MonoAxis mono_axis,
                         float dxA, float dyA, float dxB, float dyB,
                         int active_is_a, int demo_mode,
                         float sens_left, float sens_right, float sens_master,
+                        float speed_sens,
                         float dt);
 
 /* Reset all smoothing state. Call on mode change or recenter. */

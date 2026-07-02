@@ -225,6 +225,7 @@ static VirtualDeviceType g_vdev_type = VDEV_XBOX360;
 static float g_a_sens = TREAD_SENS_LEFT;
 static float g_b_sens = TREAD_SENS_RIGHT;
 static float g_master_sens = TREAD_SENSITIVITY_MASTER;
+static float g_speed_sens = TREAD_SPEED_SENSITIVITY;
 
 static BOOL WINAPI console_handler(DWORD ctrl) {
     switch (ctrl) {
@@ -279,6 +280,7 @@ static void print_help(void) {
         "  --a_sens <value>   Device A sensitivity (default 1.0)\n"
         "  --b_sens <value>   Device B sensitivity (default 1.0)\n"
         "  --sens <value>     Master sensitivity multiplier (default 1.0)\n"
+        "  --speed_sens <v>   Speed sensitivity (default 0.1, lower=slower walking)\n"
         "  --list             List all mouse devices and exit\n"
         "  --help             Show this help\n"
         "\n"
@@ -303,6 +305,7 @@ static void print_help(void) {
         "  L        Toggle mouse hide via HidHide (sub-prompt)\n"
         "  H        Launch configure_hidhide.exe in new window\n"
         "  I        Toggle between Interception and RawInput input modes\n"
+        "  P        Cycle speed sensitivity (0.05 -> 0.1 -> 0.2 -> 0.3 -> 0.5)\n"
         "  R        Reset kinematics/smoothing state\n"
         "  V        Toggle verbose per-frame logging\n"
         "\n"
@@ -843,6 +846,13 @@ int main(int argc, char** argv) {
                 return 1;
             }
             g_master_sens = v;
+        } else if (!_stricmp(argv[i], "--speed_sens") && i + 1 < argc) {
+            float v = parse_float(argv[++i]);
+            if (v < 0.0f) {
+                fprintf(stderr, "Invalid --speed_sens value: %s\n", argv[i]);
+                return 1;
+            }
+            g_speed_sens = v;
         } else if (!_stricmp(argv[i], "--mouse_lock") ||
                    !_stricmp(argv[i], "--a_mouse_lock") ||
                    !_stricmp(argv[i], "--b_mouse_lock")) {
@@ -1152,16 +1162,16 @@ int main(int argc, char** argv) {
     /* 5. Main loop */
     printf("\n[4/4] Running at %d Hz.  mode=%s%s  Press ESC to quit.\n",
            LOOP_HZ, mode_name(g_mode), g_demo_mode ? " (demo)" : "");
-    printf("      Sensitivity: A=%.3f  B=%.3f  Master=%.3f\n",
-           g_a_sens, g_b_sens, g_master_sens);
+    printf("      Sensitivity: A=%.3f  B=%.3f  Master=%.3f  Speed=%.3f\n",
+           g_a_sens, g_b_sens, g_master_sens, g_speed_sens);
     printf("      Input mode:  %s%s\n",
            g_use_interception ? "Interception (kernel-level)" : "RawInput",
            g_use_interception ? " [ADMIN]" : "");
     if (g_demo_mode) {
         printf("      Press 'A'/'B' to toggle device mute, 'Tab' to switch stats,\n");
-        printf("      'S' sens, 'L' lock, 'H' HidHide, 'I' input mode, 'R' reset, 'V' verbose.\n");
+        printf("      'S' sens, 'L' lock, 'H' HidHide, 'I' input, 'P' speed, 'R' reset, 'V' verbose.\n");
     } else {
-        printf("      Press 'S' sens, 'L' lock, 'H' HidHide, 'I' input mode, 'R' reset, 'V' verbose.\n");
+        printf("      Press 'S' sens, 'L' lock, 'H' HidHide, 'I' input, 'P' speed, 'R' reset, 'V' verbose.\n");
     }
     printf("\n");
 
@@ -1247,6 +1257,15 @@ int main(int argc, char** argv) {
                      * Blocks the main loop while open. Lock state takes
                      * effect immediately on next frame. */
                     mouse_lock_subprompt();
+                    break;
+                case 'p': case 'P':
+                    /* Cycle speed sensitivity: 0.05 -> 0.1 -> 0.2 -> 0.3 -> 0.5 -> 0.05 */
+                    if (g_speed_sens < 0.07f) g_speed_sens = 0.1f;
+                    else if (g_speed_sens < 0.15f) g_speed_sens = 0.2f;
+                    else if (g_speed_sens < 0.25f) g_speed_sens = 0.3f;
+                    else if (g_speed_sens < 0.4f) g_speed_sens = 0.5f;
+                    else g_speed_sens = 0.05f;
+                    printf("[speed] Speed sensitivity: %.3f\n", g_speed_sens);
                     break;
                 case 'r': case 'R':
                     kinematics_reset();
@@ -1339,6 +1358,7 @@ int main(int argc, char** argv) {
             }
             TreadOutput out = kinematics_update(vL_raw, vR_raw,
                                                 g_a_sens, g_b_sens, g_master_sens,
+                                                g_speed_sens,
                                                 dt);
             vigem_emit(out.linear, out.angular);
 
@@ -1369,6 +1389,7 @@ int main(int argc, char** argv) {
                                           dxB_eff, dyB_eff,
                                           g_stats_device == 0, g_demo_mode,
                                           g_a_sens, g_b_sens, g_master_sens,
+                                          g_speed_sens,
                                           dt);
             vigem_emit_axes(out.lx, out.ly, out.rx, out.ry);
 
