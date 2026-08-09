@@ -257,35 +257,32 @@ static DWORD WINAPI mouse_pump_thread(LPVOID param) {
         /* PeekMessage so we can periodically check g_pump_running */
         while (PeekMessageW(&msg, g_msg_hwnd, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_INPUT) {
-                UINT dwSize = 0;
-                GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT, NULL,
-                                &dwSize, sizeof(RAWINPUTHEADER));
-                if (dwSize == 0) continue;
-
-                LPBYTE lpb = (LPBYTE)malloc(dwSize);
-                if (!lpb) continue;
-
-                if (GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT, lpb,
-                                    &dwSize, sizeof(RAWINPUTHEADER)) == dwSize) {
-                    RAWINPUT* raw = (RAWINPUT*)lpb;
+                /* Use stack buffer instead of malloc — at high mouse polling
+                 * rates (1000Hz+), malloc/free per event causes heap contention
+                 * and "clanky" throttling at high tread speeds. RAWINPUT is
+                 * at most ~48 bytes, so this is safe on the stack. */
+                BYTE stackBuf[256];
+                UINT dwSize = sizeof(stackBuf);
+                
+                if (GetRawInputData((HRAWINPUT)msg.lParam, RID_INPUT,
+                                    stackBuf, &dwSize,
+                                    sizeof(RAWINPUTHEADER)) == dwSize) {
+                    RAWINPUT* raw = (RAWINPUT*)stackBuf;
                     if (raw->header.dwType == RIM_TYPEMOUSE) {
-                        /* Route to the correct MouseState by hDevice.
-                         * Linear scan over g_mice[] — g_mouseCount is small
-                         * (typically 2, max 8), so this is effectively free. */
+                        /* Route to the correct MouseState by hDevice. */
                         for (int i = 0; i < g_mouseCount; i++) {
                             if (raw->header.hDevice == g_mice[i].hDevice) {
                                 if ((raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
-                                    LONG dx = raw->data.mouse.lLastX;
-                                    LONG dy = raw->data.mouse.lLastY;
-                                    InterlockedExchangeAdd(&g_mice[i].dx, dx);
-                                    InterlockedExchangeAdd(&g_mice[i].dy, dy);
+                                    InterlockedExchangeAdd(&g_mice[i].dx,
+                                                           raw->data.mouse.lLastX);
+                                    InterlockedExchangeAdd(&g_mice[i].dy,
+                                                           raw->data.mouse.lLastY);
                                 }
                                 break;
                             }
                         }
                     }
                 }
-                free(lpb);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -600,16 +597,30 @@ static DWORD WINAPI icpt_pump_thread(LPVOID param) {
             continue;
         }
 
-        /* Get hardware ID to identify the physical device.
-         * interception_get_hardware_id returns a WIDE string (wchar_t),
-         * not a narrow char string. We must read it as wide and convert. */
-        wchar_t hwidWide[500] = {0};
-        p_get_hwid(g_icpt_ctx, device, hwidWide, sizeof(hwidWide) - sizeof(wchar_t));
-        char hwid[500] = {0};
-        WideCharToMultiByte(CP_UTF8, 0, hwidWide, -1, hwid, sizeof(hwid) - 1, NULL, NULL);
+        /* Fast path: check the cached device-number mapping first.
+         * After calibration, we know which Interception device number
+         * maps to which g_mice[] index. This avoids calling
+         * interception_get_hardware_id (kernel call) + WideCharToMultiByte
+         * + string search on EVERY event — at 1000+ events/sec, those
+         * operations cause the "clanky" throttling at high tread speeds. */
+        int mouse_idx = -1;
+        if (device >= 1 && device <= MAX_ICPT_DEVICES && g_icpt_dev_map_init) {
+            mouse_idx = g_icpt_dev_map[device];
+        }
 
-        /* Match against our selected tread mice (using device-number mapping) */
-        int mouse_idx = icpt_match_device(device, hwid);
+        /* Slow path: only for unmapped devices (before/during calibration) */
+        if (mouse_idx < 0 && g_icpt_dev_map_init) {
+            /* Get hardware ID to identify the physical device.
+             * interception_get_hardware_id returns a WIDE string (wchar_t),
+             * not a narrow char string. We must read it as wide and convert. */
+            wchar_t hwidWide[500] = {0};
+            p_get_hwid(g_icpt_ctx, device, hwidWide, sizeof(hwidWide) - sizeof(wchar_t));
+            char hwid[500] = {0};
+            WideCharToMultiByte(CP_UTF8, 0, hwidWide, -1, hwid, sizeof(hwid) - 1, NULL, NULL);
+
+            /* Match against our selected tread mice */
+            mouse_idx = icpt_match_device(device, hwid);
+        }
 
         if (mouse_idx >= 0) {
             /* This is a tread mouse — capture the deltas, DON'T forward.
